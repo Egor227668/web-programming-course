@@ -1,4 +1,5 @@
 import type { Answer, TrainingSet } from "../model/domain";
+import type { SetSummary } from "../components/ModuleList";
 
 export type RequestState =
   | { status: "idle" }
@@ -6,7 +7,6 @@ export type RequestState =
   | { status: "success" }
   | { status: "error"; message: string };
 
-// Контракт Attempt: {id, setId, status, answers}
 export type Attempt = {
   id: string;
   setId: string;
@@ -14,7 +14,6 @@ export type Attempt = {
   answers: Answer[];
 };
 
-// Контракт Result: {attemptId, status, score, maxScore, items}
 export type Result = {
   attemptId: string;
   status: "graded" | "pending-review";
@@ -33,10 +32,12 @@ const BASE = "http://localhost:3001";
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
-  }
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return (await response.json()) as T;
+}
+
+export function fetchSets() {
+  return jsonRequest<SetSummary[]>(`${BASE}/api/sets`);
 }
 
 export function fetchSet(id: string) {
@@ -73,7 +74,6 @@ export function deleteAnswer(attemptId: string, taskId: string) {
   );
 }
 
-// submit возвращает Result (а не Attempt!)
 export function submitAttempt(attemptId: string) {
   return jsonRequest<Result>(`${BASE}/api/attempts/${attemptId}/submit`, {
     method: "POST",

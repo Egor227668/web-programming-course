@@ -13,15 +13,15 @@ type Props = {
 export function AttemptReview({ tasks, answers, loading, onClear, onBack, onSubmit }: Props) {
   return (
     <>
-      <section style={{ background: "#fff", padding: 20, borderRadius: 8, border: "1px solid #ccc" }}>
+      <section className="card">
         {tasks.map((task) => {
           const answer = answers.find((a) => a.taskId === task.id);
           const filled = isAnswerFilled(answer);
           return (
-            <div key={task.id} style={{ marginBottom: 20, paddingBottom: 20, borderBottom: "1px solid #eee" }}>
+            <div key={task.id} className="review-item">
               <h3>{filled ? "✅" : "⚠️"} {task.topic}</h3>
               <p>{task.prompt}</p>
-              <div style={{ background: "#f4f4f4", padding: 10, borderRadius: 4, marginBottom: 10 }}>
+              <div className={`review-answer ${!filled ? "is-empty" : ""}`}>
                 <strong>Ваш ответ: </strong>
                 {answer
                   ? answer.kind === "single-choice"
@@ -32,9 +32,9 @@ export function AttemptReview({ tasks, answers, loading, onClear, onBack, onSubm
                   : "(не отвечено)"}
               </div>
               <button
+                className="btn btn-danger"
                 onClick={() => onClear(task.id)}
                 disabled={loading}
-                style={{ padding: "8px 16px", cursor: "pointer", color: "#d32f2f", background: "#fff", border: "1px solid #d32f2f", borderRadius: 4 }}
               >
                 Очистить ответ
               </button>
@@ -42,14 +42,13 @@ export function AttemptReview({ tasks, answers, loading, onClear, onBack, onSubm
           );
         })}
       </section>
-      <div style={{ marginTop: 20, display: "flex", gap: 10 }}>
-        <button onClick={onBack} style={{ padding: "10px 20px", cursor: "pointer" }}>← Вернуться к заданиям</button>
-        <button
-          onClick={onSubmit}
-          disabled={loading}
-          style={{ padding: "10px 20px", marginLeft: "auto", cursor: "pointer", background: "#4caf50", color: "white", border: "none", borderRadius: 4 }}
-        >
-          {loading ? "Отправка…" : "Подтвердить и завершить"}
+      <div className="btn-row">
+        <button className="btn" onClick={onBack}>
+          ← Вернуться к заданиям
+        </button>
+        <span className="spacer" />
+        <button className="btn btn-success" onClick={onSubmit} disabled={loading}>
+          {loading ? <><span className="loading" /> Отправка…</> : "Подтвердить и завершить"}
         </button>
       </div>
     </>

@@ -4,7 +4,10 @@ import { isAnswerFilled } from "./model/attemptRules";
 import { TaskList } from "./components/TaskList";
 import { TaskCard } from "./components/TaskCard";
 import { AttemptReview } from "./components/AttemptReview";
+import { ModuleList, type SetSummary } from "./components/ModuleList";
+import { ConnectionScreen } from "./components/ConnectionScreen";
 import {
+  fetchSets,
   fetchSet,
   createAttempt,
   fetchAttempt,
@@ -17,10 +20,14 @@ import {
   type RequestState,
 } from "./api/trainerApi";
 
-const SET_ID = "web-basics";
 const ATTEMPT_KEY = "trainer-attempt-id";
+const SET_KEY = "trainer-set-id";
+
+type Phase = "choose" | "attempt";
 
 type State = {
+  phase: Phase;
+  sets: SetSummary[];
   set: TrainingSet | null;
   attempt: Attempt | null;
   answers: Answer[];
@@ -31,9 +38,9 @@ type State = {
 };
 
 type Action =
-  | { type: "SET_LOADED"; set: TrainingSet }
+  | { type: "SETS_LOADED"; sets: SetSummary[] }
+  | { type: "SET_SELECTED"; set: TrainingSet }
   | { type: "ATTEMPT_LOADED"; attempt: Attempt }
-  | { type: "ATTEMPT_CREATED"; attempt: Attempt }
   | { type: "REQUEST_STARTED" }
   | { type: "REQUEST_SUCCEEDED" }
   | { type: "REQUEST_FAILED"; message: string }
@@ -42,9 +49,12 @@ type Action =
   | { type: "NAV"; index: number }
   | { type: "TOGGLE_REVIEW" }
   | { type: "SUBMITTED"; result: Result }
-  | { type: "RESTART"; attempt: Attempt };
+  | { type: "RESTART"; attempt: Attempt }
+  | { type: "BACK_TO_LIST" };
 
 const initialState: State = {
+  phase: "choose",
+  sets: [],
   set: null,
   attempt: null,
   answers: [],
@@ -56,31 +66,19 @@ const initialState: State = {
 
 function reducer(state: State, action: Action): State {
   const locked = state.attempt?.status !== "in-progress";
-
   switch (action.type) {
-    case "SET_LOADED":
-      return { ...state, set: action.set };
-
+    case "SETS_LOADED":
+      return { ...state, sets: action.sets };
+    case "SET_SELECTED":
+      return { ...state, phase: "attempt", set: action.set };
     case "ATTEMPT_LOADED":
-    case "ATTEMPT_CREATED":
-      return {
-        ...state,
-        attempt: action.attempt,
-        answers: action.attempt.answers,
-        currentIndex: 0,
-        showReview: false,
-        result: null,
-      };
-
+      return { ...state, attempt: action.attempt, answers: action.attempt.answers };
     case "REQUEST_STARTED":
       return { ...state, request: { status: "loading" } };
-
     case "REQUEST_SUCCEEDED":
       return { ...state, request: { status: "success" } };
-
     case "REQUEST_FAILED":
       return { ...state, request: { status: "error", message: action.message } };
-
     case "ANSWER_SET":
       if (locked) return state;
       return {
@@ -91,30 +89,20 @@ function reducer(state: State, action: Action): State {
             )
           : [...state.answers, action.answer],
       };
-
     case "ANSWER_CLEARED":
       if (locked) return state;
-      return {
-        ...state,
-        answers: state.answers.filter((a) => a.taskId !== action.taskId),
-      };
-
+      return { ...state, answers: state.answers.filter((a) => a.taskId !== action.taskId) };
     case "NAV":
       return { ...state, currentIndex: action.index };
-
     case "TOGGLE_REVIEW":
       return { ...state, showReview: !state.showReview };
-
     case "SUBMITTED":
       return {
         ...state,
-        attempt: state.attempt
-          ? { ...state.attempt, status: "submitted" }
-          : state.attempt,
+        attempt: state.attempt ? { ...state.attempt, status: "submitted" } : state.attempt,
         result: action.result,
         showReview: false,
       };
-
     case "RESTART":
       return {
         ...state,
@@ -125,7 +113,8 @@ function reducer(state: State, action: Action): State {
         result: null,
         request: { status: "idle" },
       };
-
+    case "BACK_TO_LIST":
+      return { ...initialState, sets: state.sets };
     default:
       return state;
   }
@@ -148,96 +137,74 @@ export function App() {
 
   useEffect(() => {
     let cancelled = false;
-
     runRequest(async () => {
-      const set = await fetchSet(SET_ID);
-      if (cancelled) return;
-      dispatch({ type: "SET_LOADED", set });
+      const sets = await fetchSets();
+      if (!cancelled) dispatch({ type: "SETS_LOADED", sets });
+    });
+    return () => { cancelled = true; };
+  }, [runRequest]);
+
+  const handleSelectSet = (setId: string) => {
+    try { localStorage.setItem(SET_KEY, setId); } catch {}
+    runRequest(async () => {
+      const set = await fetchSet(setId);
+      dispatch({ type: "SET_SELECTED", set });
 
       let savedId: string | null = null;
-      try {
-        savedId = localStorage.getItem(ATTEMPT_KEY);
-      } catch {
-        /* хранилище недоступно — создаём новую */
-      }
+      try { savedId = localStorage.getItem(ATTEMPT_KEY); } catch {}
 
       let attempt: Attempt;
       if (savedId) {
-        try {
-          attempt = await fetchAttempt(savedId);
-        } catch {
-          attempt = await createAttempt(SET_ID);
-        }
+        try { attempt = await fetchAttempt(savedId); }
+        catch { attempt = await createAttempt(setId); }
       } else {
-        attempt = await createAttempt(SET_ID);
+        attempt = await createAttempt(setId);
       }
 
-      if (cancelled) return;
-      dispatch({
-        type: savedId ? "ATTEMPT_LOADED" : "ATTEMPT_CREATED",
-        attempt,
-      });
-
-      try {
-        localStorage.setItem(ATTEMPT_KEY, attempt.id);
-      } catch {
-        /* не критично */
-      }
+      dispatch({ type: "ATTEMPT_LOADED", attempt });
+      try { localStorage.setItem(ATTEMPT_KEY, attempt.id); } catch {}
 
       if (attempt.status === "submitted") {
         const result = await fetchResult(attempt.id);
-        if (!cancelled) {
-          dispatch({ type: "SUBMITTED", result });
-        }
+        dispatch({ type: "SUBMITTED", result });
       }
     });
+  };
 
-    return () => {
-      cancelled = true;
-    };
-  }, [runRequest]);
-
-  // НОВЫЙ ОБРАБОТЧИК: начать заново
   const handleRestart = () => {
-    // Удаляем старый id попытки из localStorage
-    try {
-      localStorage.removeItem(ATTEMPT_KEY);
-    } catch {
-      /* хранилище недоступно */
-    }
-
-    // Создаём новую попытку через API
+    if (!state.set) return;
+    try { localStorage.removeItem(ATTEMPT_KEY); } catch {}
     runRequest(async () => {
-      const newAttempt = await createAttempt(SET_ID);
-      try {
-        localStorage.setItem(ATTEMPT_KEY, newAttempt.id);
-      } catch {
-        /* не критично */
-      }
+      const newAttempt = await createAttempt(state.set!.id);
+      try { localStorage.setItem(ATTEMPT_KEY, newAttempt.id); } catch {}
       dispatch({ type: "RESTART", attempt: newAttempt });
     });
   };
 
+  if (state.phase === "choose") {
+    if (state.request.status === "loading" && state.sets.length === 0) {
+      return <ConnectionScreen status="loading" />;
+    }
+    if (state.request.status === "error" && state.sets.length === 0) {
+      return (
+        <ConnectionScreen
+          status="error"
+          message={state.request.message}
+          onRetry={() => retryRef.current?.()}
+        />
+      );
+    }
+    return <ModuleList sets={state.sets} onSelect={handleSelectSet} />;
+  }
+
   if (!state.set || !state.attempt) {
+    const req = state.request;
     return (
-      <main style={{ maxWidth: 800, margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
-        <h1>Тренажёр</h1>
-        {state.request.status === "loading" && <p>Загрузка набора…</p>}
-        {state.request.status === "error" && (
-          <>
-            <p style={{ color: "#d32f2f" }}>
-              {state.request.message}. Проверьте, что сервер запущен командой{" "}
-              <code>node course/server/server.mjs</code>.
-            </p>
-            <button
-              onClick={() => retryRef.current?.()}
-              style={{ padding: "10px 20px", cursor: "pointer" }}
-            >
-              Повторить
-            </button>
-          </>
-        )}
-      </main>
+      <ConnectionScreen
+        status={req.status === "error" ? "error" : "loading"}
+        message={req.status === "error" ? req.message : undefined}
+        onRetry={() => retryRef.current?.()}
+      />
     );
   }
 
@@ -246,10 +213,8 @@ export function App() {
   const currentAnswer = currentTask
     ? state.answers.find((a) => a.taskId === currentTask.id)
     : undefined;
-
   const loading = state.request.status === "loading";
   const locked = state.attempt.status !== "in-progress";
-
   const filledCount = tasks.filter((t: Task) =>
     isAnswerFilled(state.answers.find((a) => a.taskId === t.id))
   ).length;
@@ -257,17 +222,13 @@ export function App() {
   const handleAnswerChange = (answer: Answer) => {
     dispatch({ type: "ANSWER_SET", answer });
     const attemptId = state.attempt!.id;
-    runRequest(async () => {
-      await apiSaveAnswer(attemptId, answer.taskId, answer);
-    });
+    runRequest(async () => { await apiSaveAnswer(attemptId, answer.taskId, answer); });
   };
 
   const handleClearAnswer = (taskId: string) => {
     dispatch({ type: "ANSWER_CLEARED", taskId });
     const attemptId = state.attempt!.id;
-    runRequest(async () => {
-      await apiDeleteAnswer(attemptId, taskId);
-    });
+    runRequest(async () => { await apiDeleteAnswer(attemptId, taskId); });
   };
 
   const handleSubmit = () => {
@@ -279,96 +240,63 @@ export function App() {
   };
 
   const errorBanner = state.request.status === "error" && (
-    <div
-      style={{
-        background: "#fdecea",
-        border: "1px solid #d32f2f",
-        padding: "10px 14px",
-        borderRadius: 6,
-        marginBottom: 16,
-      }}
-    >
+    <div className="banner banner-error">
       {state.request.message} — локальный ответ сохранён на экране.
-      <button
-        onClick={() => retryRef.current?.()}
-        style={{ marginLeft: 12, padding: "6px 12px", cursor: "pointer" }}
-      >
+      <span className="spacer" />
+      <button className="btn" onClick={() => retryRef.current?.()}>
         Повторить
       </button>
     </div>
   );
 
-  // ЭКРАН 1: завершённая попытка
   if (locked && state.result) {
     return (
-      <main style={{ maxWidth: 800, margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
+      <main className="app">
         <h1>{state.set.title}</h1>
         {errorBanner}
-        <section style={{ background: "#f9f9f9", padding: 20, borderRadius: 8 }}>
+        <div className="summary">
           <h2>Попытка завершена</h2>
-          <p>
-            Статус:{" "}
-            <strong>
-              {state.result.status === "pending-review"
-                ? "ожидает проверки"
-                : "оценено"}
-            </strong>
-            <br />
-            Оценка:{" "}
-            <strong>
-              {state.result.score === null
-                ? "ожидает проверки"
-                : `${state.result.score} из ${state.result.maxScore}`}
-            </strong>
-          </p>
-
-          <h3>Детали по заданиям:</h3>
-          <ul style={{ lineHeight: "1.8" }}>
+          <div className="summary-score">
+            {state.result.score === null ? "Ожидает проверки" : `${state.result.score} / ${state.result.maxScore}`}
+          </div>
+          <span className={`badge ${state.result.status === "pending-review" ? "badge-pending" : "badge-graded"}`}>
+            {state.result.status === "pending-review" ? "⏳ на проверке" : "✓ оценено"}
+          </span>
+          <ul className="summary-list">
             {state.result.items.map((item) => (
               <li key={item.taskId}>
+                <span className="dot" />
                 <strong>{item.taskId}:</strong>{" "}
-                {item.status === "pending-review"
-                  ? "ожидает проверки"
-                  : item.status === "correct"
-                  ? "верно"
-                  : item.status === "incorrect"
-                  ? "неверно"
-                  : "не отвечено"}
+                {item.status === "pending-review" ? "ожидает проверки"
+                  : item.status === "correct" ? "верно"
+                  : item.status === "incorrect" ? "неверно" : "не отвечено"}
                 {item.feedback && ` — ${item.feedback}`}
               </li>
             ))}
           </ul>
-
-          {/* НОВАЯ КНОПКА: начать заново */}
-          <button
-            onClick={handleRestart}
-            disabled={loading}
-            style={{
-              marginTop: 20,
-              padding: "12px 24px",
-              cursor: loading ? "default" : "pointer",
-              background: "#4caf50",
-              color: "white",
-              border: "none",
-              borderRadius: 4,
-              fontSize: 16,
-            }}
-          >
-            {loading ? "Создание новой попытки…" : "Начать заново"}
-          </button>
-        </section>
+          <div className="btn-row">
+            <button className="btn btn-success" onClick={handleRestart} disabled={loading}>
+              {loading ? <><span className="loading" /> Создание новой попытки…</> : "Начать заново"}
+            </button>
+            <button className="btn btn-ghost" onClick={() => dispatch({ type: "BACK_TO_LIST" })}>
+              К списку модулей
+            </button>
+          </div>
+        </div>
       </main>
     );
   }
 
-  // ЭКРАН 2: обзор ответов перед завершением
   if (state.showReview) {
     return (
-      <main style={{ maxWidth: 800, margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
+      <main className="app">
         <h1>Обзор ответов перед завершением</h1>
-        <p style={{ color: "#666", marginBottom: 20 }}>
+        <div className="progress">
           Прогресс: {filledCount} из {tasks.length}
-        </p>
+          <span className="progress-bar">
+            <span style={{ width: `${(filledCount / tasks.length) * 100}%` }} />
+          </span>
+        </div>
         {errorBanner}
         <AttemptReview
           tasks={tasks}
@@ -382,19 +310,19 @@ export function App() {
     );
   }
 
-  // ЭКРАН 3: обычное прохождение
   return (
-    <main style={{ maxWidth: 800, margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
+    <main className="app">
       <h1>{state.set.title}</h1>
-      <p style={{ color: "#666", marginBottom: 20 }}>
+      <div className="progress">
         Прогресс: {filledCount} из {tasks.length}
-        {loading && (
-          <span style={{ marginLeft: 12, color: "#1565c0" }}>сохранение…</span>
-        )}
-      </p>
+        <span className="progress-bar">
+          <span style={{ width: `${(filledCount / tasks.length) * 100}%` }} />
+        </span>
+        {loading && <><span className="loading" /> сохраняю…</>}
+      </div>
       {errorBanner}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 30 }}>
+      <div className="layout">
         <aside>
           <h2>Список заданий</h2>
           <TaskList
@@ -404,11 +332,8 @@ export function App() {
             onSelect={(index) => dispatch({ type: "NAV", index })}
           />
         </aside>
-
         <section>
-          <h2>
-            Задание {state.currentIndex + 1} из {tasks.length}
-          </h2>
+          <h2>Задание {state.currentIndex + 1} из {tasks.length}</h2>
           {currentTask && (
             <TaskCard
               task={currentTask}
@@ -418,36 +343,26 @@ export function App() {
               onClearAnswer={() => handleClearAnswer(currentTask.id)}
             />
           )}
-
-          <div style={{ marginTop: 20, display: "flex", gap: 10 }}>
+          <div className="btn-row">
             <button
-              onClick={() =>
-                dispatch({
-                  type: "NAV",
-                  index: Math.max(0, state.currentIndex - 1),
-                })
-              }
+              className="btn"
+              onClick={() => dispatch({ type: "NAV", index: Math.max(0, state.currentIndex - 1) })}
               disabled={state.currentIndex === 0 || loading}
-              style={{ padding: "10px 20px", cursor: "pointer" }}
             >
               Назад
             </button>
             <button
-              onClick={() =>
-                dispatch({
-                  type: "NAV",
-                  index: Math.min(tasks.length - 1, state.currentIndex + 1),
-                })
-              }
+              className="btn"
+              onClick={() => dispatch({ type: "NAV", index: Math.min(tasks.length - 1, state.currentIndex + 1) })}
               disabled={state.currentIndex === tasks.length - 1 || loading}
-              style={{ padding: "10px 20px", cursor: "pointer" }}
             >
               Далее
             </button>
+            <span className="spacer" />
             <button
+              className="btn btn-primary"
               onClick={() => dispatch({ type: "TOGGLE_REVIEW" })}
               disabled={loading}
-              style={{ padding: "10px 20px", marginLeft: "auto", cursor: "pointer" }}
             >
               Обзор и завершение
             </button>
