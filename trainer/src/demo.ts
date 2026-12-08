@@ -1,6 +1,6 @@
 // тестовые данные и проверка работоспособности функций (не ломают исходные данные)
-import type { TrainingSet, Answer } from "./domain";
-import { findTaskById, filterTasksByTopic, calculateProgress } from "./domain";
+import type { TrainingSet, Answer } from "./model/domain";
+import { findTaskById, filterTasksByTopic, calculateProgress } from "./model/domain";
 
 // тестовые данные
 

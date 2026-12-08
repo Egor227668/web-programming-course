@@ -1,5 +1,5 @@
-import type { Task, Answer } from "./domain";
-import { isAnswerFilled } from "./attemptRules";
+import type { Task, Answer } from "../model/domain";
+import { isAnswerFilled } from "../model/attemptRules";
 
 type TaskListProps = {
   tasks: Task[];
@@ -16,7 +16,6 @@ export function TaskList({ tasks, currentIndex, onSelect, answers }: TaskListPro
       {tasks.map((task, index) => {
         const isSelected = index === currentIndex;
         const filled = isAnswerFilled(answers.find((a) => a.taskId === task.id));
-
         return (
           <button
             key={task.id}
