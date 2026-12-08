@@ -1,49 +1,75 @@
-import type { Answer, Task } from "./domain";
+import type { Task, Answer } from "./domain";
 
 type TaskCardProps = {
   task: Task;
   answer: Answer | undefined;
-  disabled?: boolean;
   onAnswerChange: (answer: Answer) => void;
+  onClearAnswer: () => void;
 };
 
-export function TaskCard({ task, answer, disabled = false, onAnswerChange }: TaskCardProps) {
+export function TaskCard({ task, answer, onAnswerChange, onClearAnswer }: TaskCardProps) {
   return (
-    <div style={{ marginBottom: "20px", padding: "10px", border: "1px solid #ccc" }}>
-      <h3>{task.prompt}</h3>
-      {task.code && <pre style={{ background: "#f4f4f4", padding: "10px" }}>{task.code}</pre>}
+    <div style={{ padding: "20px", border: "1px solid #ccc", borderRadius: "8px", background: "#fff" }}>
+      <h3 style={{ color: "#555", fontSize: "14px", textTransform: "uppercase" }}>
+        Тема: {task.topic}
+      </h3>
+      <p style={{ fontWeight: "bold", fontSize: "18px" }}>{task.prompt}</p>
 
-      {task.kind === "single-choice" && (
-        <div>
-          {task.options.map((option) => {
-            // Приводим answer к нужному типу, если он совпадает с текущим kind
-            const isSelected = answer?.kind === "single-choice" && answer.optionId === option.id;
-            return (
-              <label key={option.id} style={{ display: "block" }}>
+      {task.code && (
+        <pre style={{ background: "#f4f4f4", padding: "10px", borderRadius: "4px", overflowX: "auto" }}>
+          {task.code}
+        </pre>
+      )}
+
+      <div style={{ marginTop: "20px" }}>
+        {task.kind === "single-choice" ? (
+          <fieldset style={{ border: "none", padding: 0 }}>
+            <legend style={{ fontWeight: "bold", marginBottom: "10px" }}>Выберите вариант:</legend>
+            {task.options.map((option) => (
+              <label key={option.id} style={{ display: "block", margin: "10px 0", cursor: "pointer" }}>
                 <input
                   type="radio"
-                  name={task.id}
-                  value={option.id}
-                  checked={isSelected}
-                  disabled={disabled}
-                  onChange={() => onAnswerChange({ taskId: task.id, kind: "single-choice", optionId: option.id })}
+                  name={`task-${task.id}`}
+                  checked={answer?.kind === "single-choice" && answer.optionId === option.id}
+                  onChange={() =>
+                    onAnswerChange({ taskId: task.id, kind: "single-choice", optionId: option.id })
+                  }
                 />
-                {option.label}
+                {" "}{option.label}
               </label>
-            );
-          })}
-        </div>
-      )}
+            ))}
+          </fieldset>
+        ) : (
+          <div>
+            <label style={{ fontWeight: "bold", display: "block", marginBottom: "8px" }}>Ваш ответ:</label>
+            <textarea
+              value={answer?.kind === "short-text" ? answer.text : ""}
+              onChange={(e) =>
+                onAnswerChange({ taskId: task.id, kind: "short-text", text: e.target.value })
+              }
+              style={{ width: "100%", minHeight: "100px", padding: "8px", boxSizing: "border-box" }}
+            />
+          </div>
+        )}
 
-      {task.kind === "short-text" && (
-        <textarea
-          value={answer?.kind === "short-text" ? answer.text : ""}
-          disabled={disabled}
-          onChange={(e) => onAnswerChange({ taskId: task.id, kind: "short-text", text: e.target.value })}
-          rows={4}
-          style={{ width: "100%" }}
-        />
-      )}
+        {/* Кнопка очистки появляется только если ответ уже есть */}
+        {answer && (
+          <button
+            onClick={onClearAnswer}
+            style={{
+              marginTop: "15px",
+              padding: "8px 16px",
+              cursor: "pointer",
+              color: "#d32f2f",
+              background: "#fff",
+              border: "1px solid #d32f2f",
+              borderRadius: "4px",
+            }}
+          >
+            Очистить ответ
+          </button>
+        )}
+      </div>
     </div>
   );
 }

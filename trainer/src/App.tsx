@@ -1,167 +1,351 @@
 import { useEffect, useReducer, useState } from "react";
-import type { Answer, TrainingSet } from "./domain";
-import { setAnswer, trySubmit } from "./attemptRules";
+import type { Answer, Task } from "./domain";
 import { TaskList } from "./TaskList";
-import { mainSet } from "./demo"; // Берем данные из твоего demo.ts
+import { TaskCard } from "./TaskCard";
+import { setAnswer, clearAnswer, trySubmit, isAnswerFilled } from "./attemptRules";
+import { mainSet } from "./demo";
 
+const DRAFT_KEY = "trainer-draft";
+
+// Тип для режима попытки
+type AttemptStatus = "in-progress" | "submitted";
+
+// Черновик L4: version, setId, taskId, answers, status
 type Draft = {
   version: 1;
   setId: string;
   taskId: string;
   answers: Answer[];
-  status: "in-progress" | "submitted";
+  status: AttemptStatus;
 };
 
-type State = Draft & {
+type AttemptState = {
+  answers: Answer[];
+  status: AttemptStatus;
   currentIndex: number;
+  showReview: boolean;
 };
 
-type Action =
-  | { type: "answerChanged"; answer: Answer }
-  | { type: "moved"; index: number }
-  | { type: "restored"; draft: Draft }
-  | { type: "reset"; initial: Draft }
-  | { type: "submitted" };
+type AttemptAction =
+  | { type: "SET_ANSWER"; payload: Answer }
+  | { type: "CLEAR_ANSWER"; payload: string }
+  | { type: "NEXT" }
+  | { type: "PREV" }
+  | { type: "JUMP"; payload: number }
+  | { type: "TOGGLE_REVIEW" }
+  | { type: "SUBMIT" }
+  | { type: "RESTART" }
+  | { type: "RESTORE"; payload: Draft };
 
-const getInitialState = (set: TrainingSet): State => ({
-  version: 1,
-  setId: set.id,
-  taskId: set.tasks[0]?.id ?? "",
+const initialState: AttemptState = {
   answers: [],
   status: "in-progress",
   currentIndex: 0,
-});
+  showReview: false,
+};
 
-function reducer(state: State, action: Action): State {
-  if (state.status === "submitted" && action.type === "answerChanged") {
+// Reducer — чистая функция: никаких localStorage внутри
+function attemptReducer(state: AttemptState, action: AttemptAction): AttemptState {
+  // ЗАЩИТА: завершённую попытку нельзя редактировать, только начать заново
+  if (state.status === "submitted" && action.type !== "RESTART" && action.type !== "RESTORE") {
     return state;
   }
 
   switch (action.type) {
-    case "answerChanged":
-      return { ...state, answers: setAnswer(state.answers, action.answer) };
-    case "moved":
-      return { ...state, currentIndex: action.index, taskId: state.taskId };
-    case "restored":
-      return { ...action.draft, currentIndex: 0 };
-    case "reset":
-      return { ...action.initial, currentIndex: 0 };
-    case "submitted":
-      return { ...state, status: "submitted" };
+    case "SET_ANSWER":
+      return { ...state, answers: setAnswer(state.answers, action.payload) };
+    case "CLEAR_ANSWER":
+      return { ...state, answers: clearAnswer(state.answers, action.payload) };
+    case "NEXT":
+      return { ...state, currentIndex: Math.min(state.currentIndex + 1, mainSet.tasks.length - 1) };
+    case "PREV":
+      return { ...state, currentIndex: Math.max(state.currentIndex - 1, 0) };
+    case "JUMP":
+      return { ...state, currentIndex: Math.max(0, Math.min(action.payload, mainSet.tasks.length - 1)) };
+    case "TOGGLE_REVIEW":
+      return { ...state, showReview: !state.showReview };
+    case "SUBMIT":
+      return { ...state, status: "submitted", showReview: false };
+    case "RESTART":
+      return initialState;
+    case "RESTORE": {
+      const index = mainSet.tasks.findIndex((t) => t.id === action.payload.taskId);
+      return {
+        answers: action.payload.answers,
+        status: action.payload.status,
+        currentIndex: index >= 0 ? index : 0,
+        showReview: false,
+      };
+    }
     default:
       return state;
   }
 }
 
-function loadDraft(key: string, expectedSetId: string): Draft | null {
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
+// Валидация unknown → Draft. null = повреждён/не совместим
+function validateDraft(raw: unknown, tasks: Task[]): Draft | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const d = raw as Record<string, unknown>;
 
-    const data: unknown = JSON.parse(raw);
-    if (typeof data !== "object" || data === null) return null;
-    const d = data as Record<string, unknown>;
+  if (d.version !== 1) return null;
+  if (d.setId !== mainSet.id) return null;
+  if (d.status !== "in-progress" && d.status !== "submitted") return null;
+  if (typeof d.taskId !== "string") return null;
+  if (!Array.isArray(d.answers)) return null;
 
-    if (d.version !== 1 || d.setId !== expectedSetId) return null;
-    if (d.status !== "in-progress" && d.status !== "submitted") return null;
-    if (!Array.isArray(d.answers)) return null;
-    if (typeof d.taskId !== "string") return null;
-
-    const safeAnswers = d.answers.every((a: unknown) => {
-      if (typeof a !== "object" || a === null) return false;
-      const ans = a as Record<string, unknown>;
-      return typeof ans.taskId === "string" &&
-             (ans.kind === "short-text" ? typeof ans.text === "string" : ans.kind === "single-choice");
-    });
-
-    if (!safeAnswers) return null;
-    return d as Draft;
-  } catch {
-    return null;
+  // Каждый ответ должен соответствовать заданию текущего набора
+  const taskById = new Map(tasks.map((t) => [t.id, t]));
+  for (const a of d.answers as unknown[]) {
+    if (typeof a !== "object" || a === null) return null;
+    const ans = a as Record<string, unknown>;
+    const task = taskById.get(ans.taskId as string);
+    if (!task || ans.kind !== task.kind) return null;
+    if (task.kind === "short-text" && typeof ans.text !== "string") return null;
+    if (task.kind === "single-choice" && typeof ans.optionId !== "string") return null;
   }
+
+  return d as unknown as Draft;
 }
 
-export function App() { // Именованный экспорт!
-  const trainingSet = mainSet;
-  
-  const [state, dispatch] = useReducer(reducer, getInitialState(trainingSet));
-  const [warning, setWarning] = useState<string | null>(null);
-  const [isRestoring, setIsRestoring] = useState(true);
+export function App() {
+  const [state, dispatch] = useReducer(attemptReducer, initialState);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
+  // Чтение черновика: один раз при монтировании
   useEffect(() => {
-    const draft = loadDraft("trainer-draft", trainingSet.id);
-    if (draft) {
-      dispatch({ type: "restored", draft });
+    let raw: string | null;
+    try {
+      raw = localStorage.getItem(DRAFT_KEY);
+    } catch {
+      setStorageError("Хранилище недоступно. Ввод продолжается в этой вкладке, но черновик не сохранится.");
+      setLoaded(true);
+      return;
     }
-    setIsRestoring(false);
-  }, [trainingSet.id]);
 
+    if (raw === null) {
+      setLoaded(true); // «нет черновика» — отдельное состояние, без ошибки
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      setStorageError("Черновик повреждён (не удалось прочитать JSON). Нажмите «Новая попытка», чтобы начать заново.");
+      setLoaded(true);
+      return;
+    }
+
+    const draft = validateDraft(parsed, mainSet.tasks);
+    if (!draft) {
+      setStorageError("Черновик относится к другому набору или несовместим. Нажмите «Новая попытка», чтобы начать заново.");
+      setLoaded(true);
+      return;
+    }
+
+    dispatch({ type: "RESTORE", payload: draft });
+    setLoaded(true);
+  }, []);
+
+  // Запись черновика: синхронизация после изменения состояния
   useEffect(() => {
-    if (isRestoring) return;
+    if (!loaded) return;
 
+    const currentTask = mainSet.tasks[state.currentIndex];
     const draft: Draft = {
       version: 1,
-      setId: state.setId,
-      taskId: state.taskId,
+      setId: mainSet.id,
+      taskId: currentTask ? currentTask.id : "",
       answers: state.answers,
       status: state.status,
     };
 
     try {
-      localStorage.setItem("trainer-draft", JSON.stringify(draft));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
     } catch {
-      setWarning("Не удалось сохранить черновик. Ввод продолжается, но данные не сохранятся.");
+      // Отказ хранилища не блокирует ввод
+      setStorageError("Не удалось сохранить черновик (квота или приватный режим). Ввод продолжается без сохранения.");
     }
-  }, [state, isRestoring]);
+  }, [state.answers, state.currentIndex, state.status, loaded]);
 
-  const handleAnswerChange = (answer: Answer) => {
-    dispatch({ type: "answerChanged", answer });
-  };
+  const currentTask = mainSet.tasks[state.currentIndex];
+  const totalCount = mainSet.tasks.length;
 
-  const handleReset = () => {
-    try {
-      localStorage.removeItem("trainer-draft");
-    } catch {}
-    dispatch({ type: "reset", initial: getInitialState(trainingSet) });
-    setWarning(null);
-  };
+  // Производное значение — прогресс, не храним в state
+  const filledCount = mainSet.tasks.filter((task) =>
+    isAnswerFilled(state.answers.find((a) => a.taskId === task.id))
+  ).length;
 
-  const handleSubmit = () => {
-    const result = trySubmit(trainingSet.tasks, state.answers);
+  const answerFor = (taskId: string): Answer | undefined =>
+    state.answers.find((a) => a.taskId === taskId);
+
+  const handleSubmitClick = () => {
+    const result = trySubmit(mainSet.tasks, state.answers);
     if (!result.ok) {
-      setWarning(`Не заполнены ответы для: ${result.missingIds.join(", ")}`);
-      return;
+      const ids = result.missingIds.join(", ");
+      const confirmed = window.confirm(`Не все задания заполнены. Пропущены: ${ids}. Всё равно завершить?`);
+      if (!confirmed) return;
     }
-    dispatch({ type: "submitted" });
-    setWarning(null);
+    dispatch({ type: "SUBMIT" });
   };
 
-  if (isRestoring) return <div>Загрузка черновика...</div>;
+  // Явный сброс: чистим и память, и хранилище
+  const handleRestart = () => {
+    try {
+      localStorage.removeItem(DRAFT_KEY);
+    } catch {
+      /* хранилище недоступно — сброс всё равно чистит память */
+    }
+    setStorageError(null);
+    dispatch({ type: "RESTART" });
+  };
 
-  return (
-    <div style={{ padding: "20px" }}>
-      <h1>{trainingSet.title}</h1>
-      {warning && <div style={{ color: "red", marginBottom: "10px" }}>{warning}</div>}
-
-      <TaskList
-        tasks={trainingSet.tasks}
-        answers={state.answers}
-        disabled={state.status === "submitted"}
-        onAnswerChange={handleAnswerChange}
-      />
-
-      <div style={{ marginTop: "20px" }}>
-        <button onClick={handleSubmit} disabled={state.status === "submitted"}>
-          Завершить
-        </button>
-        <button onClick={handleReset} style={{ marginLeft: "10px" }}>
-          Сбросить
-        </button>
-      </div>
-      
-      {state.status === "submitted" && (
-        <p style={{ color: "green", marginTop: "10px" }}>Попытка завершена. Изменение ответов заблокировано.</p>
-      )}
+  const banner = storageError && (
+    <div style={{ background: "#fff3cd", border: "1px solid #ffc107", padding: "10px 14px", borderRadius: "6px", marginBottom: "20px" }}>
+      {storageError}
     </div>
+  );
+
+  // ЭКРАН 1: Попытка завершена (submitted НЕ восстанавливается как редактируемая)
+  if (state.status === "submitted") {
+    return (
+      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
+        <h1>{mainSet.title}</h1>
+        {banner}
+        <section style={{ background: "#f9f9f9", padding: "20px", borderRadius: "8px" }}>
+          <h2>Попытка завершена</h2>
+          <p>Ваши ответы:</p>
+          <ul style={{ lineHeight: "1.8" }}>
+            {mainSet.tasks.map((task) => {
+              const answer = answerFor(task.id);
+              return (
+                <li key={task.id}>
+                  <strong>{task.topic}:</strong> {task.prompt}<br />
+                  <em>Ответ: </em>
+                  {answer
+                    ? answer.kind === "single-choice"
+                      ? task.kind === "single-choice" && task.options.find((o) => o.id === answer.optionId)?.label
+                      : answer.text || "(пусто)"
+                    : "(не отвечено)"}
+                </li>
+              );
+            })}
+          </ul>
+          <button
+            onClick={handleRestart}
+            style={{ marginTop: "20px", padding: "10px 20px", cursor: "pointer" }}
+          >
+            Новая попытка
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  // ЭКРАН 2: Обзор ответов перед завершением
+  if (state.showReview) {
+    return (
+      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
+        <h1>Обзор ответов перед завершением</h1>
+        <p style={{ color: "#666", marginBottom: "20px" }}>Прогресс: {filledCount} из {totalCount}</p>
+        {banner}
+
+        <section style={{ background: "#fff", padding: "20px", borderRadius: "8px", border: "1px solid #ccc" }}>
+          {mainSet.tasks.map((task) => {
+            const answer = answerFor(task.id);
+            const isFilled = isAnswerFilled(answer);
+            return (
+              <div key={task.id} style={{ marginBottom: "20px", paddingBottom: "20px", borderBottom: "1px solid #eee" }}>
+                <h3>{isFilled ? "✅" : "⚠️"} {task.topic}</h3>
+                <p>{task.prompt}</p>
+                <div style={{ background: "#f4f4f4", padding: "10px", borderRadius: "4px", marginBottom: "10px" }}>
+                  <strong>Ваш ответ: </strong>
+                  {answer
+                    ? answer.kind === "single-choice"
+                      ? task.kind === "single-choice" && task.options.find((o) => o.id === answer.optionId)?.label
+                      : answer.text || "(пусто)"
+                    : "(не отвечено)"}
+                </div>
+                <button
+                  onClick={() => dispatch({ type: "CLEAR_ANSWER", payload: task.id })}
+                  style={{ padding: "8px 16px", cursor: "pointer", color: "#d32f2f", background: "#fff", border: "1px solid #d32f2f", borderRadius: "4px" }}
+                >
+                  Очистить ответ
+                </button>
+              </div>
+            );
+          })}
+        </section>
+
+        <div style={{ marginTop: "20px", display: "flex", gap: "10px" }}>
+          <button onClick={() => dispatch({ type: "TOGGLE_REVIEW" })} style={{ padding: "10px 20px", cursor: "pointer" }}>
+            ← Вернуться к заданиям
+          </button>
+          <button
+            onClick={handleSubmitClick}
+            style={{ padding: "10px 20px", marginLeft: "auto", cursor: "pointer", background: "#4caf50", color: "white", border: "none", borderRadius: "4px" }}
+          >
+            Подтвердить и завершить
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  // ЭКРАН 3: Обычное прохождение
+  return (
+    <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
+      <h1>{mainSet.title}</h1>
+      <p style={{ color: "#666", marginBottom: "20px" }}>Прогресс: {filledCount} из {totalCount}</p>
+      {banner}
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "30px" }}>
+        <aside>
+          <h2>Список заданий</h2>
+          <TaskList
+            tasks={mainSet.tasks}
+            currentIndex={state.currentIndex}
+            onSelect={(index) => dispatch({ type: "JUMP", payload: index })}
+            answers={state.answers}
+          />
+        </aside>
+
+        <section>
+          <h2>Задание {state.currentIndex + 1} из {totalCount}</h2>
+          {currentTask && (
+            <TaskCard
+              task={currentTask}
+              answer={answerFor(currentTask.id)}
+              onAnswerChange={(answer) => dispatch({ type: "SET_ANSWER", payload: answer })}
+              onClearAnswer={() => dispatch({ type: "CLEAR_ANSWER", payload: currentTask.id })}
+            />
+          )}
+
+          <div style={{ marginTop: "20px", display: "flex", gap: "10px" }}>
+            <button
+              onClick={() => dispatch({ type: "PREV" })}
+              disabled={state.currentIndex === 0}
+              style={{ padding: "10px 20px", cursor: "pointer" }}
+            >
+              Назад
+            </button>
+            <button
+              onClick={() => dispatch({ type: "NEXT" })}
+              disabled={state.currentIndex === totalCount - 1}
+              style={{ padding: "10px 20px", cursor: "pointer" }}
+            >
+              Далее
+            </button>
+            <button
+              onClick={() => dispatch({ type: "TOGGLE_REVIEW" })}
+              style={{ padding: "10px 20px", marginLeft: "auto", cursor: "pointer" }}
+            >
+              Обзор и завершение
+            </button>
+          </div>
+        </section>
+      </div>
+    </main>
   );
 }
